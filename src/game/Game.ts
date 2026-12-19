@@ -278,6 +278,8 @@ export class Game {
       activeRenderer.renderGrid(this.simulator.getGrid());
       this.gridNeedsRender = false;
       this.lastSnapshotRenderTime = performance.now();
+    } else {
+      this.gridNeedsRender = true;
     }
 
     this.scheduleUIUpdate();
@@ -631,7 +633,7 @@ export class Game {
     if (this.caStatusUpdatesEnabled) {
       if (this.caAnimationsEnabled) {
         // Animations mode - lightweight point rendering at 10 FPS (100ms intervals)
-        if (currentTime - this.lastSnapshotRenderTime >= 100) {
+        if (this.gridNeedsRender && currentTime - this.lastSnapshotRenderTime >= 100) {
           // Enable lightweight mode for cube renderer (points instead of meshes)
           if (this.renderStyle === RenderStyle.Cubes) {
             this.cubeRenderer.setLightweightMode(true);
@@ -640,6 +642,7 @@ export class Game {
           const activeRenderer = this.getActiveRenderer();
           activeRenderer.renderGrid(this.simulator.getGrid());
           this.lastSnapshotRenderTime = currentTime;
+          this.gridNeedsRender = false;
         }
       } else if (this.gridNeedsRender) {
         // Snapshot mode - full quality render when CA changes (500ms minimum)

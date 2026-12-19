@@ -1,6 +1,7 @@
 import { VoxelGrid } from './VoxelGrid';
 import { VoxelState } from './VoxelState';
 import { CARule, DefaultCARule, count3DMooreNeighbors } from './CARule';
+import { NeighborCountCache3D } from './NeighborCountCache3D';
 
 /**
  * Region for dirty tracking - currently using string keys instead
@@ -23,6 +24,7 @@ export class CASimulator {
   private rule: CARule;
   private currentGrid: VoxelGrid;
   private nextGrid: VoxelGrid;
+  private neighborCounts: NeighborCountCache3D;
   private tickCount: number;
   private useDirtyTracking: boolean = true;
   private dirtyRegions: Set<number> = new Set(); // Changed from Set<string> to Set<number>
@@ -35,6 +37,7 @@ export class CASimulator {
     this.rule = rule ?? new DefaultCARule();
     this.currentGrid = new VoxelGrid(width, height, depth);
     this.nextGrid = new VoxelGrid(width, height, depth);
+    this.neighborCounts = new NeighborCountCache3D(width, height, depth);
     this.tickCount = 0;
   }
 
@@ -187,6 +190,9 @@ export class CASimulator {
       const nextData = this.nextGrid.getData();
       const wh = width * height;
       const regionSize = this.regionSize;
+      this.neighborCounts.calculate(currentData);
+      const aliveNeighbors = this.neighborCounts.aliveNeighbors;
+      const corruptedNeighbors = this.neighborCounts.corruptedNeighbors;
 
       for (let z = 0; z < depth; z++) {
         const zOff = z * wh;
@@ -196,14 +202,11 @@ export class CASimulator {
             const idx = yzOff + x;
             const currentState = currentData[idx] as VoxelState;
 
-            // Inline neighbor counting (avoids object allocation)
-            this.countNeighborsInline(x, y, z);
-
             // Apply CA rule to get next state
             const nextState = this.rule.getNextState(
               currentState,
-              this.neighborResult.aliveNeighbors,
-              this.neighborResult.corruptedNeighbors
+              aliveNeighbors[idx] ?? 0,
+              corruptedNeighbors[idx] ?? 0
             );
 
             nextData[idx] = nextState;

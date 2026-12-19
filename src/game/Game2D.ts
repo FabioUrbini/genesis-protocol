@@ -26,6 +26,40 @@ function nextState2D(current: number, alive: number): number {
   }
 }
 
+export function stepGameOfLife(current: Uint8Array, next: Uint8Array, width: number, height: number): void {
+  for (let y = 0; y < height; y++) {
+    const rowAbove = (y === 0 ? height - 1 : y - 1) * width;
+    const rowCurrent = y * width;
+    const rowBelow = (y === height - 1 ? 0 : y + 1) * width;
+
+    const leftX = width - 1;
+    const centerX = 0;
+    let rightX = width === 1 ? 0 : 1;
+    let left = (current[rowAbove + leftX] ?? 0)
+      + (current[rowCurrent + leftX] ?? 0)
+      + (current[rowBelow + leftX] ?? 0);
+    let center = (current[rowAbove + centerX] ?? 0)
+      + (current[rowCurrent + centerX] ?? 0)
+      + (current[rowBelow + centerX] ?? 0);
+    let right = (current[rowAbove + rightX] ?? 0)
+      + (current[rowCurrent + rightX] ?? 0)
+      + (current[rowBelow + rightX] ?? 0);
+
+    for (let x = 0; x < width; x++) {
+      const index = rowCurrent + x;
+      const alive = left + center + right - (current[index] ?? CellState.Dead);
+      next[index] = nextState2D(current[index] ?? CellState.Dead, alive);
+
+      left = center;
+      center = right;
+      rightX = (x + 2) % width;
+      right = (current[rowAbove + rightX] ?? 0)
+        + (current[rowCurrent + rightX] ?? 0)
+        + (current[rowBelow + rightX] ?? 0);
+    }
+  }
+}
+
 export class Game2D {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -55,6 +89,7 @@ export class Game2D {
 
   // Rendering
   private needsRender: boolean = true;
+  private gridNeedsRasterize: boolean = true;
   private lastRenderTime: number = 0;
 
   // Simulation speed (ms per CA step)
@@ -63,6 +98,7 @@ export class Game2D {
   // Off-screen canvas for grid rendering
   private offscreen: HTMLCanvasElement;
   private offCtx: CanvasRenderingContext2D;
+  private imageData: ImageData;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -77,6 +113,7 @@ export class Game2D {
     const offCtx = this.offscreen.getContext('2d');
     if (!offCtx) throw new Error('Failed to get off-screen 2D context');
     this.offCtx = offCtx;
+    this.imageData = this.offCtx.createImageData(GRID_WIDTH, GRID_HEIGHT);
 
     this.current = new Uint8Array(GRID_WIDTH * GRID_HEIGHT);
     this.next    = new Uint8Array(GRID_WIDTH * GRID_HEIGHT);
@@ -96,6 +133,7 @@ export class Game2D {
       this.current[i] = Math.random() < 0.30 ? CellState.Alive : CellState.Dead;
     }
     this.needsRender = true;
+    this.gridNeedsRasterize = true;
   }
 
   private centerView(): void {
@@ -109,46 +147,7 @@ export class Game2D {
   // ─── CA Simulation ─────────────────────────────────────────────────────────
 
   private stepCA(): void {
-    const W = GRID_WIDTH;
-    const H = GRID_HEIGHT;
-    const cur = this.current;
-    const nxt = this.next;
-
-    // Pre-compute row offsets for toroidal wrap
-    const rowPrev = new Int32Array(H);
-    const rowNext = new Int32Array(H);
-    for (let y = 0; y < H; y++) {
-      rowPrev[y] = ((y - 1 + H) % H) * W;
-      rowNext[y] = ((y + 1) % H) * W;
-    }
-
-    for (let y = 0; y < H; y++) {
-      const rowY  = y * W;
-      const rowYm = rowPrev[y];
-      const rowYp = rowNext[y];
-
-      for (let x = 0; x < W; x++) {
-        const xm = x === 0 ? W - 1 : x - 1;
-        const xp = x === W - 1 ? 0 : x + 1;
-
-        // 8 Moore neighbors — no array allocation
-        const n0 = cur[rowYm + xm];
-        const n1 = cur[rowYm + x];
-        const n2 = cur[rowYm + xp];
-        const n3 = cur[rowY  + xm];
-        const n4 = cur[rowY  + xp];
-        const n5 = cur[rowYp + xm];
-        const n6 = cur[rowYp + x];
-        const n7 = cur[rowYp + xp];
-
-        // Count alive neighbors (unrolled)
-        const alive = (n0 === 1 ? 1 : 0) + (n1 === 1 ? 1 : 0) + (n2 === 1 ? 1 : 0)
-                    + (n3 === 1 ? 1 : 0) + (n4 === 1 ? 1 : 0) + (n5 === 1 ? 1 : 0)
-                    + (n6 === 1 ? 1 : 0) + (n7 === 1 ? 1 : 0);
-
-        nxt[rowY + x] = nextState2D(cur[rowY + x], alive);
-      }
-    }
+    stepGameOfLife(this.current, this.next, GRID_WIDTH, GRID_HEIGHT);
 
     // Swap buffers
     const tmp = this.current;
@@ -157,6 +156,7 @@ export class Game2D {
 
     this.tickCount++;
     this.needsRender = true;
+    this.gridNeedsRasterize = true;
 
     // Throttle HUD DOM updates — only every 10 ticks
     if (this.tickCount % 10 === 0) this.updateHUD();
@@ -167,8 +167,7 @@ export class Game2D {
   private renderGrid(): void {
     const W = GRID_WIDTH;
     const H = GRID_HEIGHT;
-    const imageData = this.offCtx.createImageData(W, H);
-    const pixels = imageData.data;
+    const pixels = this.imageData.data;
     const cur = this.current;
 
     for (let i = 0; i < W * H; i++) {
@@ -186,8 +185,8 @@ export class Game2D {
       pixels[p + 3] = 255;
     }
 
-    this.offCtx.putImageData(imageData, 0, 0);
-    this.needsRender = false;
+    this.offCtx.putImageData(this.imageData, 0, 0);
+    this.gridNeedsRasterize = false;
   }
 
   private draw(): void {
@@ -200,7 +199,7 @@ export class Game2D {
     ctx.fillStyle = '#05050f';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    if (this.needsRender) {
+    if (this.gridNeedsRasterize) {
       this.renderGrid();
     }
 
@@ -223,6 +222,7 @@ export class Game2D {
       GRID_WIDTH  * this.cellSize + 1,
       GRID_HEIGHT * this.cellSize + 1
     );
+    this.needsRender = false;
   }
 
   // ─── Game Loop ─────────────────────────────────────────────────────────────
@@ -232,7 +232,7 @@ export class Game2D {
     const now = performance.now();
 
     // Render at ~60 FPS
-    if (now - this.lastRenderTime >= 16) {
+    if (this.needsRender && now - this.lastRenderTime >= 16) {
       this.draw();
       this.lastRenderTime = now;
     }
@@ -321,12 +321,17 @@ export class Game2D {
   private resizeCanvas(): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    if (this.canvas.width !== w || this.canvas.height !== h) {
+    const resized = this.canvas.width !== w || this.canvas.height !== h;
+    const previousOffsetX = this.offsetX;
+    const previousOffsetY = this.offsetY;
+    if (resized) {
       this.canvas.width  = w;
       this.canvas.height = h;
     }
     this.centerView();
-    this.needsRender = true;
+    if (resized || this.offsetX !== previousOffsetX || this.offsetY !== previousOffsetY) {
+      this.needsRender = true;
+    }
   }
 
   // ─── Input ──────────────────────────────────────────────────────────────────

@@ -1,5 +1,5 @@
-import { Game } from './game/Game';
-import { Game2D } from './game/Game2D';
+import type { Game } from './game/Game';
+import type { Game2D } from './game/Game2D';
 
 /**
  * Main entry point for Genesis Protocol
@@ -82,6 +82,8 @@ async function init3D(): Promise<void> {
       loadingElement.innerHTML = `<div>Genesis Protocol</div><div style="font-size:16px;margin-top:10px;">Loading 3D world…</div>`;
     }
 
+    const { Game } = await import('./game/Game');
+
     // Grid size: 32x32x32 voxels; CA update interval: 2000ms
     game3D = new Game(canvas, 32, 2000);
 
@@ -138,6 +140,11 @@ function on3DKeyDown(event: KeyboardEvent): void {
 
 async function init2D(): Promise<void> {
   try {
+    if (loadingElement) {
+      loadingElement.innerHTML = `<div>Genesis Protocol</div><div style="font-size:16px;margin-top:10px;">Loading 2D world…</div>`;
+      loadingElement.classList.remove('hidden');
+    }
+
     // Switch canvas to 2D context by resizing it
     canvas.width  = window.innerWidth;
     canvas.height = window.innerHeight;
@@ -152,8 +159,10 @@ async function init2D(): Promise<void> {
     const sidebar2D = document.getElementById('sidebar-2d');
     if (sidebar2D) sidebar2D.classList.remove('hidden');
 
+    const { Game2D } = await import('./game/Game2D');
     game2D = new Game2D(canvas);
     game2D.start();
+    if (loadingElement) loadingElement.classList.add('hidden');
 
     console.warn('Genesis Protocol 2D mode initialized');
   } catch (error) {

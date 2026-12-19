@@ -1,6 +1,7 @@
-﻿import { VoxelGrid } from '../VoxelGrid';
-import { VoxelState } from '../VoxelState';
 import { CARule, DefaultCARule } from '../CARule';
+import { VoxelGrid } from '../VoxelGrid';
+import { VoxelState } from '../VoxelState';
+import { NeighborCountCache3D } from '../NeighborCountCache3D';
 
 /**
  * Message types for worker communication
@@ -28,11 +29,10 @@ export interface WorkerMessage {
 class CAWorkerState {
   private grid: VoxelGrid | null = null;
   private nextGrid: VoxelGrid | null = null;
+  private neighborCounts: NeighborCountCache3D | null = null;
   private rule: CARule = new DefaultCARule();
   private tick: number = 0;
 
-  // Reusable neighbor result to avoid allocations
-  private neighborResult = { aliveNeighbors: 0, corruptedNeighbors: 0 };
 
   /**
    * Initialize worker with grid dimensions
@@ -40,6 +40,7 @@ class CAWorkerState {
   public init(width: number, height: number, depth: number): void {
     this.grid = new VoxelGrid(width, height, depth);
     this.nextGrid = new VoxelGrid(width, height, depth);
+    this.neighborCounts = new NeighborCountCache3D(width, height, depth);
     this.tick = 0;
   }
 
@@ -58,7 +59,7 @@ class CAWorkerState {
    * Optimized with raw array access and no per-voxel allocations
    */
   public step(): Uint8Array {
-    if (!this.grid || !this.nextGrid) {
+    if (!this.grid || !this.nextGrid || !this.neighborCounts) {
       throw new Error('Worker not initialized');
     }
 
@@ -68,6 +69,9 @@ class CAWorkerState {
     const currentData = this.grid.getData();
     const nextData = this.nextGrid.getData();
     const wh = width * height;
+    this.neighborCounts.calculate(currentData);
+    const aliveNeighbors = this.neighborCounts.aliveNeighbors;
+    const corruptedNeighbors = this.neighborCounts.corruptedNeighbors;
 
     // Apply CA rules to each voxel
     for (let z = 0; z < depth; z++) {
@@ -78,13 +82,10 @@ class CAWorkerState {
           const idx = yzOff + x;
           const currentState = currentData[idx] as VoxelState;
 
-          // Inline neighbor counting to avoid object allocation
-          this.countNeighborsInline(currentData, x, y, z, width, height, depth, wh);
-          
           const newState = this.rule.getNextState(
-            currentState, 
-            this.neighborResult.aliveNeighbors, 
-            this.neighborResult.corruptedNeighbors
+            currentState,
+            aliveNeighbors[idx] ?? 0,
+            corruptedNeighbors[idx] ?? 0
           );
           
           nextData[idx] = newState;
@@ -106,47 +107,6 @@ class CAWorkerState {
     return resultData;
   }
 
-  /**
-   * Count neighbors using raw array access and no allocations
-   */
-  private countNeighborsInline(
-    data: Uint8Array,
-    x: number, y: number, z: number,
-    w: number, h: number, d: number,
-    wh: number
-  ): void {
-    let alive = 0;
-    let corrupted = 0;
-
-    const xMin = x > 0 ? x - 1 : 0;
-    const xMax = x < w - 1 ? x + 1 : w - 1;
-    const yMin = y > 0 ? y - 1 : 0;
-    const yMax = y < h - 1 ? y + 1 : h - 1;
-    const zMin = z > 0 ? z - 1 : 0;
-    const zMax = z < d - 1 ? z + 1 : d - 1;
-
-    for (let nz = zMin; nz <= zMax; nz++) {
-      const zOff = nz * wh;
-      for (let ny = yMin; ny <= yMax; ny++) {
-        const yzOff = zOff + ny * w;
-        for (let nx = xMin; nx <= xMax; nx++) {
-          if (nx === x && ny === y && nz === z) continue;
-
-          const state = data[yzOff + nx];
-
-          if (state !== VoxelState.Dead && state !== VoxelState.Corrupted) {
-            alive++;
-          }
-          if (state === VoxelState.Corrupted) {
-            corrupted++;
-          }
-        }
-      }
-    }
-
-    this.neighborResult.aliveNeighbors = alive;
-    this.neighborResult.corruptedNeighbors = corrupted;
-  }
 
   /**
    * Get current grid data
